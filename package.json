@@ -1,0 +1,33 @@
+{
+  "name": "dsh-chrome-bridge-plugin",
+  "version": "0.1.0",
+  "description": "DSH plugin exposing chrome_search / chrome_fetch tools backed by the DshChromeBridge browser relay (searches run in the user's real Chrome browser).",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./package.json": "./package.json",
+    "./cordis.patch.yml": "./cordis.patch.yml"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "files": [
+    "lib",
+    "bridge",
+    "cordis.patch.yml",
+    "assets",
+    "README.md"
+  ],
+  "peerDependencies": {
+    "@deepseek-ai/dsh-tools": "0.2.2-rc.1",
+    "@deepseek-ai/schemastery": "~3.19.0"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT",
+  "private": true
+}

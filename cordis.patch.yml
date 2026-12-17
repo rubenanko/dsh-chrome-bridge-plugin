@@ -1,0 +1,13 @@
+# dsh-chrome-bridge-plugin bundle patch: inserts the plugin module as one row
+# over the profile tree. Override its configuration from the user's
+# cordis.patch.yml by row id, e.g.:
+#
+#   - update:
+#       - id: chrome-bridge
+#         config:
+#           bridgeUrl: http://127.0.0.1:7788
+#           token: my-token
+
+- insert:
+    - id: chrome-bridge
+      name: 'dsh-chrome-bridge-plugin'
