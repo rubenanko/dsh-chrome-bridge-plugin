@@ -8,7 +8,8 @@
  * Options:
  *   --host H          bridge host (default: $BRIDGE_HOST or 127.0.0.1)
  *   --port P          bridge port (default: $BRIDGE_PORT or 7788)
- *   --token T         bridge token (default: $BRIDGE_TOKEN)
+ *   --dsh-token T     DSH token for submit/status (default: $DSH_TOKEN; required —
+ *                     the bridge refuses DSH operations without it)
  *   --screenshot      also capture a screenshot of the tab
  *   --out DIR         folder where screenshots are saved (default: /tmp/dsh-chrome-bridge)
  *   --format F        "text" (default) or "json"
@@ -28,7 +29,7 @@ const USAGE = `Usage:
   node bridge/search.mjs ddg "query" [options]
   node bridge/search.mjs url "https://..." [options]
 
-Options: --host --port --token --screenshot --out DIR --format text|json
+Options: --host --port --dsh-token --screenshot --out DIR --format text|json
          --selector CSS --extract auto|text|html --html-out F
          --timeout MS --page-timeout MS`;
 
@@ -79,10 +80,16 @@ async function main() {
 
   const host = opts.host || process.env.BRIDGE_HOST || '127.0.0.1';
   const port = Number(opts.port || process.env.BRIDGE_PORT || 7788);
-  const token = opts.token || process.env.BRIDGE_TOKEN || '';
+  const token = opts['dsh-token'] || process.env.DSH_TOKEN || '';
+  if (!token) {
+    console.error(
+      'DSH_TOKEN is required: pass --dsh-token or set the DSH_TOKEN environment variable ' +
+        '(the bridge refuses DSH operations without it).'
+    );
+    process.exit(1);
+  }
   const baseUrl = `http://${host}:${port}`;
-  const headers = { 'content-type': 'application/json' };
-  if (token) headers['x-bridge-token'] = token;
+  const headers = { 'content-type': 'application/json', 'x-dsh-token': token };
 
   const format = opts.format || 'text';
   const waitMs = Number(opts.timeout || 90000);
@@ -116,7 +123,7 @@ async function main() {
   } catch (e) {
     console.error(
       `Bridge unreachable at ${baseUrl} (${e.cause?.code || e.message}).\n` +
-        `Start it first: node DshChromeBridge/bridge/server.mjs\n` +
+        `Start it first: DSH_TOKEN=$(openssl rand -hex 32) node bridge/server.mjs\n` +
         `And make sure the Chrome extension "DshChromeBridge" is active and configured for ${baseUrl}.`
     );
     process.exit(1);

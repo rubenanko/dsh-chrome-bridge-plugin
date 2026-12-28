@@ -34,9 +34,11 @@ dependency), and stays usable by any agent or script through the bundled CLI
 ## Requirements
 
 1. Node ≥ 18 (native `fetch`). The bridge is bundled (`bridge/server.mjs`) and
-   auto-started by the plugin — or run it by hand: `node bridge/server.mjs`.
+   auto-started by the plugin — or run it by hand with a `DSH_TOKEN`
+   (see below; the bridge refuses to start without one).
 2. The DshChromeBridge Chrome extension loaded, with its **relay started**
-   (popup button) and pointed at the same bridge URL/token.
+   (popup button) and pointed at the same bridge URL, plus the extension
+   token when the bridge runs with a `BRIDGE_TOKEN`.
 
 ## The bundled bridge
 
@@ -48,10 +50,16 @@ is self-contained):
   only) by default:
 
   ```bash
-  node bridge/server.mjs
-  # optional:
-  BRIDGE_PORT=7788 BRIDGE_TOKEN=a-secret node bridge/server.mjs
+  # DSH_TOKEN is mandatory (256-bit secret, e.g. 64 hex chars).
+  # The plugin generates one per bridge instance and passes it via the
+  # environment only; for a manual launch, generate one yourself:
+  DSH_TOKEN=$(openssl rand -hex 32) node bridge/server.mjs
+  # optional: require a token from the Chrome extension too:
+  DSH_TOKEN=$(openssl rand -hex 32) BRIDGE_PORT=7788 BRIDGE_TOKEN=a-long-secret node bridge/server.mjs
   ```
+
+  The CLI needs the same `DSH_TOKEN` (it is a DSH-side client):
+  `DSH_TOKEN=… node bridge/search.mjs ddg "…"` or `--dsh-token`.
 
 - **`search.mjs`** — CLI for any agent or script (the DSH tools wrap the same
   protocol):
@@ -77,16 +85,33 @@ is self-contained):
 - **`fake-extension.mjs`** — simulator for testing without Chrome:
 
   ```bash
-  node bridge/server.mjs &          # terminal 1
-  node bridge/fake-extension.mjs &  # terminal 2: simulates the extension
-  node bridge/search.mjs ddg test   # terminal 3: should print 3 fake results
-  node bridge/search.mjs ddg captcha-test  # triggers exit code 2 (simulated captcha)
+  DSH_TOKEN=$(openssl rand -hex 32) node bridge/server.mjs &   # terminal 1
+  node bridge/fake-extension.mjs &   # terminal 2: simulates the extension
+  DSH_TOKEN=$DSH_TOKEN node bridge/search.mjs ddg test   # terminal 3: 3 fake results
+  DSH_TOKEN=$DSH_TOKEN node bridge/search.mjs ddg captcha-test  # exit code 2 (simulated captcha)
   ```
 
-**Bridge security**: bound to loopback by default, optional token, bounded
-payload sizes (32 MB), jobs purged after 10 min, stale claims (> 2 min without
-result) requeued. **Never expose the bridge without a token**: anyone reaching
-the port could force navigations in your browser.
+**Bridge security — two independent tokens**:
+
+| Route | Auth |
+| --- | --- |
+| `POST /job`, `GET /job/:id`, `DELETE /job/:id` (DSH) | always `X-Dsh-Token` = `DSH_TOKEN` |
+| `GET /jobs/pending`, `POST /job/:id/result` (extension) | `X-Bridge-Token` = `BRIDGE_TOKEN` **only when set** |
+| `/health`, `/dsh-auth` probe | `/health` public, no secrets; `/dsh-auth` requires `X-Dsh-Token` |
+
+The plugin generates a fresh 256-bit `DSH_TOKEN` (`crypto.randomBytes(32)`)
+for every bridge instance it spawns, keeps it in memory, and passes it via
+the environment only — never a file, a log, argv, or a response. The old
+token is invalid after a restart. Bound to loopback by default, bounded
+payload sizes (32 MB), jobs purged after 10 min, stale claims (> 2 min
+without result) requeued. **Never expose the bridge without tokens**: anyone
+reaching the port could force navigations in your browser.
+
+**Residual risks**: with no `BRIDGE_TOKEN`, any local process can claim
+jobs and post fake results (loopback only mitigates this — set
+`BRIDGE_TOKEN` and the extension token for anything beyond local use).
+Tokens travel over plain HTTP on loopback, and `BRIDGE_TOKEN` is stored
+in the extension's `chrome.storage.local` in plain text.
 
 ## Installation into a DSH profile
 
@@ -127,7 +152,7 @@ config (Settings → Plugins, or the profile's patch layer):
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `bridgeUrl` | `http://127.0.0.1:7788` | Bridge base URL |
-| `token` | `""` | Must match `BRIDGE_TOKEN` when the bridge runs with one |
+| `token` | `""` | Extension token (`BRIDGE_TOKEN`): forwarded to a spawned bridge so the Chrome extension can authenticate when the bridge runs with one. DSH operations use an auto-generated `DSH_TOKEN` held in memory |
 | `jobTimeoutMs` | `90000` | CLI-side wait for a job to finish |
 | `pageTimeoutMs` | `45000` | Browser-side load/extraction timeout |
 | `pollMs` | `500` | Job polling interval |
@@ -142,18 +167,25 @@ At profile startup, if `autoStartBridge` is enabled (default) and nothing
 answers on `bridgeUrl`, the plugin spawns the bridge itself:
 
 ```
-spawn(process.execPath, <bridgeScript>, { BRIDGE_HOST, BRIDGE_PORT, BRIDGE_TOKEN })
+spawn(process.execPath, <bridgeScript>, { BRIDGE_HOST, BRIDGE_PORT, DSH_TOKEN, BRIDGE_TOKEN? })
 ```
 
-- `BRIDGE_HOST`/`BRIDGE_PORT` are derived from `bridgeUrl`; `BRIDGE_TOKEN` from
-  `token` (so plugin and bridge stay in sync).
+- `BRIDGE_HOST`/`BRIDGE_PORT` are derived from `bridgeUrl`; `BRIDGE_TOKEN`
+  from `token` (so plugin and bridge stay in sync for the extension).
+  `DSH_TOKEN` is generated fresh (`crypto.randomBytes(32)`) on every spawn
+  and returned to the plugin, which keeps it in memory for the profile.
 - **Loopback only**: a remote `bridgeUrl` is never spawned against (the bridge
   is expected to run on the agent's machine).
-- If the bridge is already running (manually started, or by another plugin),
-  nothing is spawned — `/health` is probed first.
+- If a bridge already answers on `bridgeUrl`, `/health` alone is **not**
+  enough: the plugin verifies it holds that instance's `DSH_TOKEN` via an
+  authenticated `/dsh-auth` probe. If it cannot, auto-start fails with an
+  explicit error — the foreign instance is never killed and never used
+  unauthenticated. Restart the profile (or stop the foreign bridge) to
+  recover.
 - The child is **killed when the plugin is disposed** (profile shutdown /
   unload). There is no auto-restart if the bridge crashes later: restart the
-  profile or start the bridge by hand.
+  profile or start the bridge by hand (with a `DSH_TOKEN` you also set for
+  the DSH process, and `autoStartBridge: false`, to use it).
 - Script resolution order: `bridgeScript` config → `$DSH_CHROME_BRIDGE_SCRIPT`
   → `<plugin>/bridge/server.mjs` (bundled). If none exists, auto-start is
   skipped with a warning.
@@ -204,8 +236,10 @@ README for details.
 - **Captcha error** — open the page once in Chrome and solve the challenge
   manually; the unblocking cookie then lets the relay work unattended.
 - **Standalone check without DSH** — `node test/smoke.mjs` runs one search and
-  one fetch against a live bridge (env: `BRIDGE_URL`, `BRIDGE_TOKEN`) and
-  prints exactly what the tools would return.
+  one fetch against a live bridge (env: `BRIDGE_URL`, `DSH_TOKEN`) and
+  prints exactly what the tools would return. `node test/security.mjs`
+  exercises the `DSH_TOKEN` / `BRIDGE_TOKEN` policy against real spawned
+  bridges.
 
 ## License
 

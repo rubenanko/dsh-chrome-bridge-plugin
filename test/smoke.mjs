@@ -3,15 +3,16 @@
  * Standalone smoke test for the plugin's bridge client (no DSH required).
  *
  *   node test/smoke.mjs                      # bridge at http://127.0.0.1:7788
- *   BRIDGE_URL=http://host:port BRIDGE_TOKEN=… node test/smoke.mjs
+ *   BRIDGE_URL=http://host:port DSH_TOKEN=… node test/smoke.mjs
  *
  * Runs one DuckDuckGo search and one page fetch through the live bridge and
- * prints the model-facing formatting exactly as the tools would.
+ * prints the model-facing formatting exactly as the tools would. DSH_TOKEN
+ * is required: the bridge refuses DSH operations without it.
  */
 import { runJob, formatSearchOutput, formatPageOutput } from '../lib/bridge-client.mjs';
 
 const baseUrl = (process.env.BRIDGE_URL || 'http://127.0.0.1:7788').replace(/\/+$/, '');
-const token = process.env.BRIDGE_TOKEN || '';
+const token = process.env.DSH_TOKEN || '';
 const wait = { timeoutMs: 60000, pollMs: 500 };
 
 console.log(`# bridge: ${baseUrl}\n`);

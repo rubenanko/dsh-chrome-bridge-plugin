@@ -9,17 +9,41 @@
  * Environment variables:
  *   BRIDGE_HOST   bind address (default 127.0.0.1 — local only)
  *   BRIDGE_PORT   port (default 7788)
- *   BRIDGE_TOKEN  optional shared secret; if set, the X-Bridge-Token header
- *                 must match on every route except /health.
+ *   DSH_TOKEN     REQUIRED: 256-bit secret for DSH-only operations
+ *                 (submit / status / cancel), sent as X-Dsh-Token. The
+ *                 server refuses to start without a valid value (at least
+ *                 32 characters). The DSH plugin generates it with
+ *                 crypto.randomBytes(32) on every bridge launch and passes
+ *                 it through this environment variable only.
+ *   BRIDGE_TOKEN  optional shared secret for extension-only operations
+ *                 (polling pending jobs / posting results), sent as
+ *                 X-Bridge-Token. When set, it is mandatory for those
+ *                 routes; when unset, extension routes are open.
  *
- * Run: node bridge/server.mjs
+ * Run (manual launch — DSH_TOKEN is mandatory):
+ *   DSH_TOKEN=$(openssl rand -hex 32) node bridge/server.mjs
  */
 import http from 'node:http';
 import crypto from 'node:crypto';
 
 const HOST = process.env.BRIDGE_HOST || '127.0.0.1';
 const PORT = Number(process.env.BRIDGE_PORT || 7788);
-const TOKEN = process.env.BRIDGE_TOKEN || '';
+// DSH_TOKEN is mandatory: without it, anyone able to reach the port could
+// submit jobs and read results. The plugin generates a fresh 256-bit token
+// (crypto.randomBytes(32), hex) for every bridge instance and passes it
+// through the environment only — never a file, a log, argv, or a response.
+const DSH_TOKEN = process.env.DSH_TOKEN || '';
+const EXTENSION_TOKEN = process.env.BRIDGE_TOKEN || '';
+const MIN_DSH_TOKEN_LENGTH = 32; // hex-encoded 256-bit token is 64 chars
+
+if (DSH_TOKEN.length < MIN_DSH_TOKEN_LENGTH) {
+  console.error(
+    '[dsh-chrome-bridge] refusing to start: DSH_TOKEN is missing or too short ' +
+      `(minimum ${MIN_DSH_TOKEN_LENGTH} characters). Generate one with ` +
+      'crypto.randomBytes(32) (hex) and pass it via the DSH_TOKEN environment variable.'
+  );
+  process.exit(1);
+}
 
 const VERSION = '0.1.0';
 const MAX_BODY_BYTES = 32 * 1024 * 1024; // 32 MB (screenshots in base64)
@@ -132,10 +156,37 @@ function sanitizeResult(data) {
 function corsHeaders(extra) {
   return {
     'access-control-allow-origin': '*',
-    'access-control-allow-headers': 'content-type, x-bridge-token',
+    'access-control-allow-headers': 'content-type, x-bridge-token, x-dsh-token',
     'access-control-allow-methods': 'GET, POST, DELETE, OPTIONS',
     ...extra,
   };
+}
+
+/** Constant-time comparison of a presented token against an expected one. */
+function safeEqual(presented, expected) {
+  if (typeof presented !== 'string' || typeof expected !== 'string') return false;
+  const a = Buffer.from(presented);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+/**
+ * Route classification for authentication. DSH-only routes always require
+ * X-Dsh-Token === DSH_TOKEN. Extension-only routes require
+ * X-Bridge-Token === BRIDGE_TOKEN only when BRIDGE_TOKEN is configured.
+ * /health and unknown routes require neither (and disclose no secrets).
+ */
+function isDshRoute(method, path) {
+  return (
+    (method === 'POST' && path === '/job') ||
+    (method === 'GET' && path === '/dsh-auth') ||
+    ((method === 'GET' || method === 'DELETE') && /^\/job\/[a-f0-9]+$/.test(path))
+  );
+}
+
+function isExtensionRoute(method, path) {
+  return method === 'GET' && path === '/jobs/pending' || (method === 'POST' && /^\/job\/[a-f0-9]+\/result$/.test(path));
 }
 
 function send(res, status, obj) {
@@ -179,6 +230,8 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (path === '/health') {
+      // No authentication and no sensitive data: only counts and booleans
+      // about whether extension auth is configured. Never include tokens.
       return send(res, 200, {
         ok: true,
         version: VERSION,
@@ -186,15 +239,30 @@ const server = http.createServer(async (req, res) => {
         claimed: countBy('claimed'),
         done: countBy('done'),
         error: countBy('error'),
-        auth: Boolean(TOKEN),
+        dshAuth: true,
+        extensionAuth: Boolean(EXTENSION_TOKEN),
       });
     }
 
-    if (TOKEN && req.headers['x-bridge-token'] !== TOKEN) {
-      return send(res, 401, { error: 'unauthorized' });
+    // Authenticate before reading or mutating any job state (requeueStale
+    // is a mutation, so it runs only after this block passes).
+    if (isDshRoute(method, path)) {
+      if (!safeEqual(req.headers['x-dsh-token'], DSH_TOKEN)) {
+        return send(res, 401, { error: 'unauthorized' });
+      }
+    } else if (isExtensionRoute(method, path)) {
+      if (EXTENSION_TOKEN && !safeEqual(req.headers['x-bridge-token'], EXTENSION_TOKEN)) {
+        return send(res, 401, { error: 'unauthorized' });
+      }
     }
 
     requeueStale();
+
+    // Authenticated DSH-only probe: lets the plugin verify it holds the
+    // token of a pre-existing instance instead of trusting /health alone.
+    if (method === 'GET' && path === '/dsh-auth') {
+      return send(res, 200, { ok: true });
+    }
 
     // Submit a job (agent side)
     if (method === 'POST' && path === '/job') {
@@ -302,11 +370,12 @@ server.on('error', (e) => {
 
 server.listen(PORT, HOST, () => {
   console.error(`[dsh-chrome-bridge] HTTP bridge on http://${HOST}:${PORT} (version ${VERSION})`);
-  if (TOKEN) {
-    console.error('[dsh-chrome-bridge] token authentication enabled (X-Bridge-Token)');
+  console.error('[dsh-chrome-bridge] DSH_TOKEN authentication required for DSH operations (X-Dsh-Token)');
+  if (EXTENSION_TOKEN) {
+    console.error('[dsh-chrome-bridge] extension token authentication enabled (X-Bridge-Token)');
   } else if (HOST !== '127.0.0.1' && HOST !== 'localhost') {
     console.error('[dsh-chrome-bridge] WARNING: exposed outside loopback without BRIDGE_TOKEN — set one!');
   } else {
-    console.error('[dsh-chrome-bridge] no BRIDGE_TOKEN set (open local access)');
+    console.error('[dsh-chrome-bridge] no BRIDGE_TOKEN set: extension routes are open to local callers');
   }
 });
