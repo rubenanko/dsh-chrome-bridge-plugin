@@ -258,8 +258,13 @@ const server = http.createServer(async (req, res) => {
       if (body.ok) {
         job.status = 'done';
         job.result = sanitizeResult(body.data);
-        if (typeof body.screenshot === 'string' && body.screenshot) {
-          job.result.screenshot = body.screenshot.slice(0, MAX_SCREENSHOT_CHARS);
+        // The extension historically nests the screenshot in `data`
+        // (`data.screenshot`, set on the extracted page object), while older
+        // senders put it top-level next to `ok`/`data`. Accept both so a
+        // screenshot is never silently dropped by a field-name mismatch.
+        const screenshot = body.screenshot ?? body.data?.screenshot;
+        if (typeof screenshot === 'string' && screenshot) {
+          job.result.screenshot = screenshot.slice(0, MAX_SCREENSHOT_CHARS);
         }
       } else {
         job.status = 'error';

@@ -20,6 +20,11 @@ if (TOKEN) headers['x-bridge-token'] = TOKEN;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// 64x64 solid-red PNG — a real, decodable screenshot payload for tests
+// (large enough for read_image; a 1x1 transparent PNG is rejected there).
+const FAKE_PNG_BASE64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAlElEQVR4nO3QMREAMBDDsPAn/YWhoR60+7zb7mfTAVoDdIDWAB2gNUAHaA3QAVoDdIDWAB2gNUAHaA3QAVoDdIDWAB2gNUAHaA3QAVoDdIDWAB2gNUAHaA3QAVoDdIDWAB2gNUAHaA3QAVoDdIDWAB2gNUAHaA3QAVoDdIDWAB2gNUAHaA3QAVoDdIDWAB2gNUAHaA9DiOHSbdjxEgAAAABJRU5ErkJggg==';
+
 async function poll() {
   for (;;) {
     try {
@@ -39,6 +44,8 @@ async function poll() {
 async function handle(job) {
   const { id, spec } = job;
   console.error(`[fake-ext] job ${id}: ${spec.mode} ${spec.query || spec.url || ''}`);
+  // Mirror the real extension: screenshot goes top-level, next to `data`.
+  const screenshotExtra = spec.screenshot ? { screenshot: FAKE_PNG_BASE64 } : {};
 
   if (spec.mode === 'ddg') {
     if (/captcha/i.test(spec.query || '')) {
@@ -63,6 +70,7 @@ async function handle(job) {
         ],
         text: 'Canned text content of the fake results page.',
       },
+      ...screenshotExtra,
     });
     return;
   }
@@ -77,6 +85,7 @@ async function handle(job) {
       text: 'Canned text content of the requested page.\n\nLine 2.',
       html: `<html><head><title>Fake Page</title></head><body><p>Canned content.</p></body></html>`,
     },
+    ...screenshotExtra,
   });
 }
 

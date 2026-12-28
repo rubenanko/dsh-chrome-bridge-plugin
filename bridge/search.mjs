@@ -32,6 +32,8 @@ Options: --host --port --token --screenshot --out DIR --format text|json
          --selector CSS --extract auto|text|html --html-out F
          --timeout MS --page-timeout MS`;
 
+const FLAG_OPTIONS = new Set(['screenshot']); // boolean flags: no value consumed
+
 function parseArgs(argv) {
   const opts = {};
   const positional = [];
@@ -42,6 +44,13 @@ function parseArgs(argv) {
       process.exit(0);
     } else if (a.startsWith('--')) {
       const key = a.slice(2);
+      if (FLAG_OPTIONS.has(key)) {
+        // `--screenshot` takes no value: consume nothing, so the next
+        // positional/flag is not swallowed (previously it died with
+        // "missing value", or ate the following argument).
+        opts[key] = true;
+        continue;
+      }
       const val = argv[i + 1];
       if (val === undefined || val.startsWith('--')) {
         console.error(`Option --${key}: missing value`);
